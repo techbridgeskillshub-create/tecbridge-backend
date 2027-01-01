@@ -849,6 +849,55 @@ class LmsApiTests(TestCase):
         )
         get_rating_notes.assert_called_once_with(client, course_id)
 
+    @patch('lms_api.views._public_course_rating_notes')
+    @patch('lms_api.views._course_rating_summaries')
+    @patch('lms_api.views.get_supabase_client')
+    def test_public_course_rating_returns_summary_and_notes(
+        self,
+        get_client,
+        get_summaries,
+        get_rating_notes,
+    ):
+        course_id = str(uuid4())
+        client = MagicMock()
+        client.table.return_value.select.return_value.eq.return_value.maybe_single.return_value.execute.return_value.data = {
+            'id': course_id,
+            'status': 'Published',
+        }
+        get_client.return_value = client
+        get_summaries.return_value = {
+            course_id: {'avg_rating': 4.5, 'total_reviews': 2},
+        }
+        get_rating_notes.return_value = [{'rating': 5, 'note': 'Clear explanations.'}]
+
+        response = self.client.get(f'/api/courses/{course_id}/rating/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            'avg_rating': 4.5,
+            'total_reviews': 2,
+            'my_rating': None,
+            'my_note': None,
+            'can_rate': False,
+            'notes': [{'rating': 5, 'note': 'Clear explanations.'}],
+        })
+        get_client.assert_called_once_with()
+
+    @patch('lms_api.views.get_supabase_client')
+    def test_public_course_rating_hides_unpublished_courses(self, get_client):
+        course_id = str(uuid4())
+        client = MagicMock()
+        client.table.return_value.select.return_value.eq.return_value.maybe_single.return_value.execute.return_value.data = {
+            'id': course_id,
+            'status': 'Draft',
+        }
+        get_client.return_value = client
+
+        response = self.client.get(f'/api/courses/{course_id}/rating/')
+
+        self.assertEqual(response.status_code, 404)
+        client.rpc.assert_not_called()
+
     @patch('lms_api.workflow_views._client')
     def test_learning_paths_list_includes_published_courses_only(self, get_client):
         path_id, course_id, draft_course_id = str(uuid4()), str(uuid4()), str(uuid4())

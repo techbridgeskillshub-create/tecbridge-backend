@@ -1199,6 +1199,28 @@ def _public_course_rating_notes(client, course_id: str) -> list[dict]:
 def course_rating(request, course_id: str):
     course_id = _uuid(course_id, 'course_id')
     if request.method == 'GET':
+        if not request.headers.get('Authorization'):
+            client = get_supabase_client()
+            course = (
+                client.table('course')
+                .select('id,status')
+                .eq('id', course_id)
+                .maybe_single()
+                .execute()
+            )
+            if not course or not course.data or course.data.get('status') != 'Published':
+                raise ApiProblem(404, 'Course not found.')
+            summary = _course_rating_summaries(client, [course_id]).get(
+                course_id,
+                {'avg_rating': 0, 'total_reviews': 0},
+            )
+            return JsonResponse({
+                **summary,
+                'my_rating': None,
+                'my_note': None,
+                'can_rate': False,
+                'notes': _public_course_rating_notes(client, course_id),
+            })
         client, profile = _authenticated_user(request)
         _require_role(profile, 'student')
         return JsonResponse(_course_rating_payload(client, course_id, profile['id']))
