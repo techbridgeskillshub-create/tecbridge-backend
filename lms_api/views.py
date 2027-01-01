@@ -7,6 +7,8 @@ from functools import wraps
 from json import JSONDecodeError
 from uuid import UUID, uuid4
 
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.http import HttpRequest, JsonResponse
 from django.shortcuts import render
 from django.utils import timezone
@@ -14,7 +16,7 @@ from django.views.decorators.csrf import csrf_exempt
 from httpx import TransportError
 from postgrest.exceptions import APIError
 from storage3.exceptions import StorageApiError
-from supabase_auth.errors import AuthApiError
+from supabase_auth.errors import AuthApiError, AuthSessionMissingError
 
 from .supabase_client import SupabaseConfigurationError, get_supabase_client
 
@@ -712,6 +714,19 @@ def _validate_lms_profile_fields(payload: dict) -> dict:
                 raise ApiProblem(400, f'{field} must be a valid HTTP or HTTPS URL.')
         validated[field] = value
     return validated
+
+
+def _validate_profile_email(value) -> str:
+    if not isinstance(value, str):
+        raise ApiProblem(400, 'email must be a valid email address.')
+    value = value.strip()
+    if not value or len(value) > 254:
+        raise ApiProblem(400, 'email must be a valid email address of at most 254 characters.')
+    try:
+        validate_email(value)
+    except ValidationError:
+        raise ApiProblem(400, 'email must be a valid email address.') from None
+    return value
 
 
 def _validate_course_rating(value) -> int:
@@ -1785,18 +1800,66 @@ def me(request):
         return JsonResponse({'profile': profile})
 
     payload = _json_body(request)
+    email_supplied = 'email' in payload
+    email = _validate_profile_email(payload.pop('email')) if email_supplied else None
+    current_email = profile.get('email')
+    if (
+        email
+        and isinstance(current_email, str)
+        and email.casefold() == current_email.casefold()
+    ):
+        email = None
     if 'last_name' in payload:
         if 'second_name' in payload:
             raise ApiProblem(400, 'Provide last_name or second_name, not both.')
         payload['second_name'] = payload.pop('last_name')
-    validated = _validate_lms_profile_fields(payload)
-    response = client.rpc(
-        'update_own_lms_profile',
-        {'p_profile': validated},
-    ).execute()
-    if response is None or not isinstance(response.data, dict):
-        raise ApiProblem(502, 'The profile could not be updated.')
-    return JsonResponse({'profile': response.data})
+    validated = _validate_lms_profile_fields(payload) if payload else {}
+    if not validated and not email_supplied:
+        raise ApiProblem(400, 'Provide at least one profile field to update.')
+
+    email_change_pending = False
+    if email:
+        try:
+            client.auth.set_session(_token(request), '')
+            auth_response = client.auth.update_user({'email': email})
+        except AuthSessionMissingError:
+            raise ApiProblem(401, 'Invalid or expired access token.') from None
+        except AuthApiError as error:
+            if error.status == 422:
+                raise ApiProblem(409, 'This email address is already in use.') from None
+            if error.status == 429:
+                raise ApiProblem(429, 'Email changes are temporarily rate limited. Try again later.') from None
+            if error.status == 401:
+                raise ApiProblem(401, 'Invalid or expired access token.') from None
+            if error.status < 500:
+                raise ApiProblem(400, 'Supabase Auth rejected the email change.') from None
+            logger.exception('Supabase Auth email update failed.')
+            raise ApiProblem(502, 'The email address could not be updated.') from None
+        auth_user = getattr(auth_response, 'user', None)
+        if auth_user is None:
+            raise ApiProblem(502, 'Supabase Auth did not return the updated user.')
+        email_change_pending = bool(getattr(auth_user, 'new_email', None))
+
+    if validated:
+        response = client.rpc(
+            'update_own_lms_profile',
+            {'p_profile': validated},
+        ).execute()
+        if response is None or not isinstance(response.data, dict):
+            raise ApiProblem(502, 'The profile could not be updated.')
+        updated_profile = response.data
+    elif email and not email_change_pending:
+        response = client.rpc('get_current_lms_profile', get=True).execute()
+        if response is None or not isinstance(response.data, dict):
+            raise ApiProblem(502, 'The profile could not be refreshed after the email change.')
+        updated_profile = response.data
+    else:
+        updated_profile = profile
+
+    result = {'profile': updated_profile}
+    if email_supplied:
+        result['email_change_pending'] = email_change_pending
+    return JsonResponse(result)
 
 
 @api_errors

@@ -1459,6 +1459,60 @@ class LmsApiTests(TestCase):
         )
 
     @patch('lms_api.views._authenticated_user')
+    def test_profile_patch_requests_email_change_through_supabase_auth(
+        self,
+        authenticated_user,
+    ):
+        profile = {
+            'id': str(uuid4()),
+            'email': 'amina@example.test',
+            'role': 'Student',
+        }
+        client = MagicMock()
+        client.auth.update_user.return_value = SimpleNamespace(
+            user=SimpleNamespace(new_email='new@example.test'),
+        )
+        authenticated_user.return_value = (client, profile)
+
+        response = self.client.patch(
+            '/api/me/',
+            data={'email': 'new@example.test'},
+            content_type='application/json',
+            HTTP_AUTHORIZATION='Bearer test-token',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            'profile': profile,
+            'email_change_pending': True,
+        })
+        client.auth.set_session.assert_called_once_with('test-token', '')
+        client.auth.update_user.assert_called_once_with({'email': 'new@example.test'})
+        client.rpc.assert_not_called()
+
+    @patch('lms_api.views._authenticated_user')
+    def test_profile_patch_rejects_invalid_email_before_auth_update(
+        self,
+        authenticated_user,
+    ):
+        client = MagicMock()
+        authenticated_user.return_value = (
+            client,
+            {'id': str(uuid4()), 'email': 'amina@example.test', 'role': 'Student'},
+        )
+
+        response = self.client.patch(
+            '/api/me/',
+            data={'email': 'not-an-email'},
+            content_type='application/json',
+            HTTP_AUTHORIZATION='Bearer test-token',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        client.auth.update_user.assert_not_called()
+        client.rpc.assert_not_called()
+
+    @patch('lms_api.views._authenticated_user')
     def test_profile_patch_rejects_unsupported_fields(self, authenticated_user):
         client = MagicMock()
         authenticated_user.return_value = (

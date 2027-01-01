@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 from pathlib import Path
 import os
 
+from django.conf import settings as django_settings
 from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -78,6 +79,16 @@ CSRF_TRUSTED_ORIGINS = [
     )
 ]
 
+
+def show_debug_toolbar(request):
+    if request.path.startswith('/api/') and request.path != '/api/docs/':
+        return False
+    return (
+        django_settings.DEBUG
+        and request.META.get('REMOTE_ADDR') in django_settings.INTERNAL_IPS
+    )
+
+
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 USE_X_FORWARDED_HOST = (
     os.environ.get('DJANGO_USE_X_FORWARDED_HOST', 'false').lower() == 'true'
@@ -118,6 +129,9 @@ if DEBUG:
     MIDDLEWARE.insert(4, 'debug_toolbar.middleware.DebugToolbarMiddleware')
     MIDDLEWARE.insert(5, 'lms_api.performance.ApiPerformanceMiddleware')
     INTERNAL_IPS = ['127.0.0.1']
+    DEBUG_TOOLBAR_CONFIG = {
+        'SHOW_TOOLBAR_CALLBACK': 'tecbridge_api.settings.show_debug_toolbar',
+    }
     LOGGING = {
         'version': 1,
         'disable_existing_loggers': False,

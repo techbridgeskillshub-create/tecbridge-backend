@@ -5,6 +5,8 @@ from unittest.mock import patch
 from django.http import HttpResponse
 from django.test import RequestFactory, override_settings
 
+from tecbridge_api.settings import show_debug_toolbar
+
 from .performance import (
     ApiPerformanceMiddleware,
     _MonitoredSupabaseClient,
@@ -32,6 +34,17 @@ class FakeSupabaseClient:
 
 
 class PostgrestMonitoringTests(TestCase):
+    @override_settings(DEBUG=True, INTERNAL_IPS=['127.0.0.1'])
+    def test_debug_toolbar_skips_api_requests_but_remains_available_for_html(self):
+        factory = RequestFactory()
+        api_request = factory.get('/api/modules/example/assignments/')
+        docs_request = factory.get('/api/docs/')
+        api_request.META['REMOTE_ADDR'] = '127.0.0.1'
+        docs_request.META['REMOTE_ADDR'] = '127.0.0.1'
+
+        self.assertFalse(show_debug_toolbar(api_request))
+        self.assertTrue(show_debug_toolbar(docs_request))
+
     def test_records_postgrest_execution_count_and_target(self):
         queries = []
         token = _request_queries.set(queries)

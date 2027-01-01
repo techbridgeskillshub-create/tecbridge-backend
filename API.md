@@ -3,12 +3,12 @@ Detailed reference for the Django API backed by Supabase. The visually styled ve
 
 ## 1. Start locally
 
-1. For a brand-new Supabase project, run `supabase/all_migrations_combined.sql` once in the Supabase SQL Editor, then run `supabase/migrations/20261231050000_course_withdrawal.sql`, `supabase/migrations/20261231060000_public_tutor_avatar_from_auth_metadata.sql`, and `supabase/migrations/20261231070000_ignore_withdrawn_student_analytics.sql` to apply the latest withdrawal cleanup, public tutor-avatar behavior, and withdrawn-course analytics fix. Do not run the combined file on an existing database or alongside the full set of individual migrations. For an existing database, use only migrations verified as not yet applied. Apply this setup to the same Supabase project configured by the Tutor app's `VITE_SUPABASE_URL` and the backend's `SUPABASE_URL`. Existing unfinished enrollments receive a fresh timeframe and an equal-length extension when the timetable migration is applied.
+1. For a brand-new Supabase project, run `supabase/all_migrations_combined.sql` once in the Supabase SQL Editor, then run `supabase/migrations/20261231050000_course_withdrawal.sql`, `supabase/migrations/20261231060000_public_tutor_avatar_from_auth_metadata.sql`, `supabase/migrations/20261231070000_ignore_withdrawn_student_analytics.sql`, and `supabase/migrations/20270101000000_sync_auth_email_to_lms_profile.sql` to apply the latest withdrawal cleanup, public tutor-avatar behavior, withdrawn-course analytics fix, and email synchronization. Do not run the combined file on an existing database or alongside the full set of individual migrations. For an existing database, use only migrations verified as not yet applied. Apply this setup to the same Supabase project configured by the Tutor app's `VITE_SUPABASE_URL` and the backend's `SUPABASE_URL`. Existing unfinished enrollments receive a fresh timeframe and an equal-length extension when the timetable migration is applied.
 2. Install local development dependencies with `.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`. Double-click `run_api.bat`, or run it from Command Prompt. On first run it creates `.env` from `.env.example`. Check that `.env` has the correct `SUPABASE_URL` and `SUPABASE_ANON_KEY`.
 3. The batch file checks the Django setup and starts the server at `http://127.0.0.1:8002` by default. Change `LMS_API_PORT` in `.env` if that port is in use. It sets `DJANGO_DEBUG=true` for local development and creates a temporary Django secret if the example placeholder is unchanged.
 4. Open another terminal or an API client to send requests. Press Ctrl+C in the server window to stop it.
 
-For existing Supabase databases, apply `supabase/migrations/20261231000000_course_pending_approval_status.sql`, `supabase/migrations/20261231010000_course_review_direct_approval.sql`, `supabase/migrations/20261231020000_course_approval_once.sql`, `supabase/migrations/20261231030000_certificate_assessment_gate.sql`, `supabase/migrations/20261231040000_assignment_lesson_link.sql`, `supabase/migrations/20261231050000_course_withdrawal.sql`, `supabase/migrations/20261231060000_public_tutor_avatar_from_auth_metadata.sql`, and `supabase/migrations/20261231070000_ignore_withdrawn_student_analytics.sql` after the course review lifecycle migration. These allow tutor submissions to use `Pending Approval`, direct Admin approval, republishing previously approved courses without a second review, ensure certificates are issued only after required assessments are passed, let assignments be linked to a lesson, let learners withdraw while removing course progress and contributions, expose tutor avatar URLs stored in profile/Auth metadata, and exclude withdrawn courses from student analytics. Discussion forum content and payment records are retained; withdrawal does not automatically refund a payment. Students can continue learning while an assignment is being graded; passing the final required assessment then completes the enrollment and allows automatic certificate issuance.
+For existing Supabase databases, apply `supabase/migrations/20261231000000_course_pending_approval_status.sql`, `supabase/migrations/20261231010000_course_review_direct_approval.sql`, `supabase/migrations/20261231020000_course_approval_once.sql`, `supabase/migrations/20261231030000_certificate_assessment_gate.sql`, `supabase/migrations/20261231040000_assignment_lesson_link.sql`, `supabase/migrations/20261231050000_course_withdrawal.sql`, `supabase/migrations/20261231060000_public_tutor_avatar_from_auth_metadata.sql`, `supabase/migrations/20261231070000_ignore_withdrawn_student_analytics.sql`, and `supabase/migrations/20270101000000_sync_auth_email_to_lms_profile.sql` after the course review lifecycle migration. These allow tutor submissions to use `Pending Approval`, direct Admin approval, republishing previously approved courses without a second review, ensure certificates are issued only after required assessments are passed, let assignments be linked to a lesson, let learners withdraw while removing course progress and contributions, expose tutor avatar URLs stored in profile/Auth metadata, exclude withdrawn courses from student analytics, and synchronize confirmed Auth email changes to LMS profiles. Discussion forum content and payment records are retained; withdrawal does not automatically refund a payment. Students can continue learning while an assignment is being graded; passing the final required assessment then completes the enrollment and allows automatic certificate issuance.
 
 Before deploying tutor lesson creation or editing, also ensure `supabase/migrations/20261230150000_lesson_comments_enabled.sql` has been applied. The lesson API reads and writes `comments_enabled`; if the column is missing from the Supabase schema cache, lesson requests fail.
 
@@ -436,6 +436,27 @@ Returns the caller's own profile. The response includes `id`, `first_name`, `sec
 }
 ```
 
+### `PATCH /me/`
+
+Updates the signed-in user's own LMS profile. Supported profile fields include
+`first_name`, `second_name` (or `last_name`), `bio`, `phone`, `headline`,
+`website`, `linkedin`, and `twitter`. Include `email` to request a login-email
+change through Supabase Auth. Supabase sends a confirmation email; until the
+email change is confirmed, the existing email remains the login email and the
+profile email remains unchanged. After confirmation, the Auth email and LMS
+profile email stay synchronized. Configure Supabase Auth email-change
+confirmation and SMTP delivery for the project. The Student, Tutor, and Admin
+portals sign the user out after the request succeeds and direct them to sign in
+with the new email; if confirmation is pending, confirm it before signing in.
+
+**Authentication:** any authenticated profile.
+
+**Request:** a JSON object with one or more supported fields, for example:
+`{"email":"new-address@example.test"}`.
+
+**Success `200`:** `{"profile":{...}}`; when `email` is supplied, the response
+also includes `email_change_pending` to indicate that confirmation is pending.
+
 ### `PATCH /me/tutor-profile/`
 
 Updates the signed-in Tutor's own profile. Supported fields are `first_name`, `second_name`, `bio`, `area_of_expertise`, `academic_credentials`, and `cv_url`; send one or more strings. Tutor CV PDFs are stored in the private `Tutor_CVs` bucket (maximum 10 MB) and are not exposed through public course profiles. Student-visible public course profiles exclude email and phone.
@@ -498,6 +519,18 @@ paid course.
 No other request fields are accepted.
 
 **Success `201`:** `{"enrollment": { ...enrollment record... }}`.
+
+### `POST /enrollments/{enrollment_id}/withdraw/`
+
+Withdraws the authenticated learner from their enrollment and removes course
+progress and learner contributions. The enrollment row is retained and marked
+withdrawn for history; withdrawn courses are excluded from student analytics.
+Forum discussions/posts and payment records are retained, and withdrawal does
+not automatically refund a payment.
+
+**Authentication:** the owner of the enrollment.
+
+**Success `200`:** `{"enrollment": { ...withdrawn enrollment record... }}`.
 
 ### `POST /payments/makypay/`
 
